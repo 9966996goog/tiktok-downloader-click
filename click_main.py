@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""抖音下载器 v5.8.1003 点击版入口：双击打开窗口，鼠标操作。
+"""TikTok下载器 v1.0 点击版入口：双击打开窗口，鼠标操作。
 
-下载逻辑与原版命令版完全相同（见 src/application/main_click.py
-说明）；第一次启动由用户选择原先的「抖音下载器点击版」文件夹
-（或它的上一级），之后记住选择，不再自己在桌面生成文件夹。
+不管 exe 放在哪里，第一次进入软件先由用户选择
+「TikTok下载器点击版」文件夹（或它的上一级），选择记录只写
+APPDATA，exe 旁边不生成任何 txt，桌面保持干净。
 """
 
 import sys
@@ -49,29 +49,32 @@ def main() -> None:
 
 
 def _report_crash(error: BaseException) -> None:
-    # 窗口版没有命令窗口，出错时把原因写到 exe 旁边的文件里，
-    # 并弹一个提示框，避免双击没反应又不知道为什么
+    # 窗口版没有命令窗口，出错时把原因写到 APPDATA 里
+    # （不在 exe 旁边生成 txt），并弹一个提示框
+    import os
     import traceback
 
     text = "".join(
         traceback.format_exception(type(error), error, error.__traceback__)
     )
+    log_path = None
     try:
-        base = (
-            Path(sys.executable).resolve().parent
-            if getattr(sys, "frozen", False)
-            else Path.cwd()
-        )
-        (base / "抖音下载器-出错日志.txt").write_text(text, encoding="utf-8")
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            base = Path(appdata) / "TikTok下载器点击版"
+            base.mkdir(parents=True, exist_ok=True)
+            log_path = base / "TikTok下载器-出错日志.txt"
+            log_path.write_text(text, encoding="utf-8")
     except Exception:
-        pass
+        log_path = None
     try:
         import ctypes
 
+        where = f"，原因写在「{log_path}」里" if log_path else ""
         ctypes.windll.user32.MessageBoxW(
             None,
-            "程序出错了，原因写在 exe 旁边的「抖音下载器-出错日志.txt」里。",
-            "抖音下载器 v5.8.1003 点击版",
+            f"程序出错了{where}。",
+            "TikTok下载器 v1.0 点击版",
             0x10,
         )
     except Exception:
