@@ -1,22 +1,16 @@
 # -*- coding: utf-8 -*-
-"""点击版界面（主版 v5.8.1003）：把命令菜单换成鼠标点击。
+"""TikTok 点击版界面：把命令菜单换成鼠标点击。
 
-原版下载逻辑原封不动：本文件只做界面层的事——按钮、粘贴框、
-文件选择框、文字日志区。下载仍走原版 TikTok 引擎（只保留账号作品），
-并发、分页、重试、跳过已下载、文件命名、
-默认画质等全部沿用原版设置与代码，本文件不改任何引擎文件。
+只批量下载 TikTok 账号作品：粘贴账号主页链接点「开始」，
+保存账号后可下载单个/全部，下过的自动跳过。下载走原版引擎
+的 TikTok 路径（links_tiktok / account_detail_batch_tiktok /
+cookie_tiktok），并发、分页、重试、文件命名沿用原版设置。
 
-引擎跑在后台线程的事件循环里，窗口不卡；「停止」取消当前任务，
-停了之后可以再开始下一次。没有进度条：原版命令窗口里给人看的
-文字输出原样显示在日志区（引擎以 server_mode=True 构造，关掉的
-只是富文本进度条的绘制，下载本身走同一条代码路径）。
-
-文件放在第一次启动时用户自己选的「抖音下载器点击版」
-文件夹里（src/app_paths.py）：可以选原先已有的那个，或它
-的上一级，选好后记住，程序不再自己在桌面生成文件夹。
-跟主聊天版完全分开；旧版在 exe 旁边生成的 Volume 会自动
-搬/合并进所选文件夹，不覆盖已有的。点击版 Cookie 为空时，
-每次启动都会从主聊天版/旧位置只补一份 Cookie 过来。
+不管 exe 放在哪里，第一次进入软件先选「TikTok下载器点击版」
+文件夹（或它的上一级），选择记录只写 APPDATA，exe 旁边不
+生成任何 txt（见 src/app_paths.py）。与抖音下载器完全分开：
+文件夹、Cookie、保存账号、下载记录都不共用，也不从抖音
+文件夹抄 Cookie。
 """
 
 import asyncio
@@ -47,7 +41,7 @@ __all__ = [
 
 # 构建标识：窗口标题和启动日志都带上，用户一眼能确认
 # 开的是不是最新版，不会跟旧 exe 混淆
-BUILD_LABEL = "12月31日选文件夹版"
+BUILD_LABEL = "v1.0选文件夹版"
 
 # 深色默认开；用户在设置页关掉后记住选择，下次按他的选择打开。
 THEMES = {
@@ -164,7 +158,8 @@ def parse_links_text(text: str) -> str:
 
 
 _URL_RE = re.compile(r"https?://[^\s，。；、）)】》\"'<>]+")
-_USER_ID_RE = re.compile(r"/user/([A-Za-z0-9_\-]+)")
+# TikTok 主页链接形如 https://www.tiktok.com/@username
+_AT_RE = re.compile(r"tiktok\.com/@([A-Za-z0-9_.\-]+)")
 
 
 def extract_account_url(text: str) -> str:
@@ -175,6 +170,24 @@ def extract_account_url(text: str) -> str:
     if not match:
         return ""
     return match.group(0).rstrip(".,;:!?。，；：！？、")
+
+
+def canonical_account_urls(text: str) -> list[str]:
+    """把粘贴内容里的 TikTok 主页链接统一成 @username 形式。
+
+    保存账号存这种链接，下次批量下载时引擎能从主页认出
+    secUid；存 secUid 拼的假链接反而认不出来。短链没有
+    @username 时原样保留短链，引擎会跟随跳转认主页。
+    """
+    urls: list[str] = []
+    for name in _AT_RE.findall(text or ""):
+        url = f"https://www.tiktok.com/@{name.rstrip('.')}"
+        if url.lower() not in [u.lower() for u in urls]:
+            urls.append(url)
+    if urls:
+        return urls
+    url = extract_account_url(text)
+    return [url] if url else []
 
 
 def format_cookie_text(value) -> str:
@@ -204,11 +217,11 @@ def cookie_text_has_session(text: str) -> bool:
 
 
 def _account_key(url: str) -> str:
-    """判重用的键：主页链接里的账号 ID 优先（带不带参数、
-    末尾斜杠都算同一个账号），没有 ID 就用链接本身。"""
-    match = _USER_ID_RE.search(url or "")
+    """判重用的键：主页链接里的 @username 优先（大小写、参数、
+    末尾斜杠都算同一个账号），没有就用链接本身。"""
+    match = _AT_RE.search(url or "")
     if match:
-        return f"user:{match.group(1)}"
+        return f"user:{match.group(1).rstrip('.').lower()}"
     return (url or "").strip().rstrip("/").lower()
 
 
@@ -246,10 +259,9 @@ class GuiConsole:
         "创建默认配置文件 settings.json 成功！",
         "请参考项目文档的快速入门部分，设置 Cookie 后重新运行程序！",
         "建议根据实际使用需求修改配置文件 settings.json！",
-        "配置文件 cookie 参数未设置，抖音平台功能可能无法正常使用",
         "配置文件 cookie_tiktok 参数未设置，TikTok 平台功能可能无法正常使用",
-        "当前 抖音 Cookie 已登录",
-        "写入 抖音 Cookie 成功！",
+        "当前 TikTok Cookie 已登录",
+        "写入 TikTok Cookie 成功！",
         "开始提取作品数据",
     }
 
@@ -304,11 +316,9 @@ class ClickCore:
     事件循环里执行，与原版终端模式共用同一套对象归属。
     """
 
-    def __init__(self, app_factory=None, cookie_recoverer=None):
+    def __init__(self, app_factory=None):
         # 测试注入点：替换真实 app 构造方式，生产环境为 None
         self._app_factory = app_factory
-        # 测试注入点：替换「自动找回 Cookie」的搜索实现
-        self._cookie_recoverer = cookie_recoverer
         self.events: queue.Queue = queue.Queue()
         self.app = None
         self.engine = None
@@ -355,7 +365,7 @@ class ClickCore:
 
     def start(self) -> None:
         self._thread = threading.Thread(
-            target=self._thread_main, name="dy-click-engine", daemon=True
+            target=self._thread_main, name="tt-click-engine", daemon=True
         )
         self._thread.start()
 
@@ -396,18 +406,9 @@ class ClickCore:
             self.log(
                 f"准备好了（{BUILD_LABEL}）。粘贴链接点「开始」就能下载。"
             )
-            try:
-                from ..app_paths import last_cookie_result
-
-                cookie_result = last_cookie_result() or {}
-            except Exception:
-                cookie_result = {}
-            if cookie_result.get("found"):
-                self.log("Cookie 已自动补上，不用重新填。")
-            elif not self.app.parameter.cookie_state:
+            if not self.app.parameter.cookie_tiktok_state:
                 self.log(
-                    "还没找到现成 Cookie。去「设置」页点"
-                    "「自动找回 Cookie」，或粘贴后保存。"
+                    "还没保存 TikTok Cookie。去「设置」页粘贴后保存。"
                 )
             self._emit("ready", self.status())
             # 等窗口关闭信号；任务由 submit() 往这个循环里投递
@@ -453,9 +454,9 @@ class ClickCore:
     def _current_cookie_text(self) -> str:
         parameter = getattr(self.app, "parameter", None)
         dict_text = format_cookie_text(
-            getattr(parameter, "cookie_dict", None)
+            getattr(parameter, "cookie_dict_tiktok", None)
         )
-        str_text = format_cookie_text(getattr(parameter, "cookie_str", ""))
+        str_text = format_cookie_text(getattr(parameter, "cookie_str_tiktok", ""))
         if dict_text and str_text and str_text not in dict_text:
             return f"{dict_text}; {str_text}"
         return dict_text or str_text
@@ -465,7 +466,7 @@ class ClickCore:
         download_dir = parameter.root.joinpath(parameter.folder_name)
         cookie_text = self._current_cookie_text()
         return {
-            "cookie_state": bool(parameter.cookie_state),
+            "cookie_state": bool(parameter.cookie_tiktok_state),
             # 只认带 sessionid_ss 且值非空的：残缺 Cookie 显示
             # “已保存”会误导用户，下载时又提示未登录
             "cookie_saved": cookie_text_has_session(cookie_text),
@@ -476,7 +477,7 @@ class ClickCore:
             "dark_mode": getattr(parameter, "dark_mode", True) is not False,
             "record": bool(self.app.config.get("Record")),
             "logger": bool(self.app.config.get("Logger")),
-            "accounts_count": len(parameter.accounts_urls),
+            "accounts_count": len(parameter.accounts_urls_tiktok),
         }
 
     # ---------- 任务投递 / 停止 ----------
@@ -545,7 +546,7 @@ class ClickCore:
         if not url:
             self.log("先把账号主页链接粘贴进来，再点开始。")
             return False
-        links = await self.engine.links.run(url, "user")
+        links = await self.engine.links_tiktok.run(url, "user")
         if not links:
             # 链接认不出是账号主页：不自动保存，免得污染列表
             self.log("没认出这是账号主页链接，检查一下链接再试。")
@@ -555,15 +556,16 @@ class ClickCore:
         # 自动保存出问题不挡这次下载。备注昵称等下载完再补，
         # 不在下载前多发一次请求拖慢开始。
         try:
-            await self._auto_save_account(links)
+            await self._auto_save_account(links, text)
         except asyncio.CancelledError:
             raise
         except Exception:
             self.log("自动保存账号失败，不影响这次下载。")
-        await self.engine._TikTok__account_detail_handle(links, False)
+        await self.engine._TikTok__account_detail_handle(links, True)
         try:
             await self._fill_empty_marks(
-                {f"user:{str(i).strip()}" for i in links}
+                {_account_key(u) for u in canonical_account_urls(text)}
+                or None
             )
         except asyncio.CancelledError:
             raise
@@ -590,7 +592,7 @@ class ClickCore:
         if disabled:
             names = "、".join(r["mark"] or r["url"] for r in disabled)
             self.log(f"有 {len(disabled)} 个保存的账号是停用状态，这次跳过：{names}")
-        await self.engine.account_detail_batch()
+        await self.engine.account_detail_batch_tiktok()
         # 备注为空的下载完再补昵称，不挡下载开始
         try:
             await self._fill_empty_marks()
@@ -608,7 +610,7 @@ class ClickCore:
             return False
         entry = None
         data = self.app.settings.read()
-        for item in data.get("accounts_urls") or []:
+        for item in data.get("accounts_urls_tiktok") or []:
             if (
                 isinstance(item, dict)
                 and str(item.get("url") or "").strip() == url.strip()
@@ -623,16 +625,16 @@ class ClickCore:
             # 用户都点选他下载了，意思很明确：直接启用，不让他
             # 去改设置文件找一个界面上根本没有的开关
             entry["enable"] = True
-            data["accounts_urls"] = [
+            data["accounts_urls_tiktok"] = [
                 entry if item is entry else item
-                for item in data.get("accounts_urls") or []
+                for item in data.get("accounts_urls_tiktok") or []
             ]
             self.app.settings.update(data)
             self._sync_saved_accounts()
             self._emit("saved_accounts", self.list_saved_accounts())
             name = str(entry.get("mark") or "").strip()
             self.log(f"「{name or url}」原来是停用状态，已启用并开始下载。")
-        sec_user_id = await self.engine.check_sec_user_id(url, False)
+        sec_user_id = await self.engine.check_sec_user_id(url, True)
         if not sec_user_id:
             self.log("没认出这个保存账号的主页链接，可能链接已经失效。")
             return False
@@ -640,7 +642,7 @@ class ClickCore:
             1,
             **{k: v for k, v in entry.items() if k != "url"},
             sec_user_id=sec_user_id,
-            tiktok=False,
+            tiktok=True,
         )
         if not str(entry.get("mark") or "").strip():
             try:
@@ -651,14 +653,14 @@ class ClickCore:
                 pass
         return True
 
-    # ---------- 保存账号（原版 accounts_urls，点选管理） ----------
+    # ---------- 保存账号（原版 accounts_urls_tiktok，点选管理） ----------
 
     def list_saved_accounts(self) -> list[dict]:
         """列出设置文件里已保存的账号（包括以前手改设置文件
         存的）。默认那条空链接不算。"""
         data = self.app.settings.read()
         rows = []
-        for item in data.get("accounts_urls") or []:
+        for item in data.get("accounts_urls_tiktok") or []:
             if not isinstance(item, dict):
                 continue
             url = str(item.get("url") or "").strip()
@@ -691,14 +693,14 @@ class ClickCore:
                 latest=item.get("latest", ""),
                 enable=True,
             )
-            for item in data.get("accounts_urls") or []
+            for item in data.get("accounts_urls_tiktok") or []
             if isinstance(item, dict)
             and str(item.get("url") or "").strip()
             and item.get("enable", True)
         ]
-        self.app.parameter.accounts_urls = synced
+        self.app.parameter.accounts_urls_tiktok = synced
         if self.engine is not None:
-            self.engine.accounts = synced
+            self.engine.accounts_tiktok = synced
 
     async def job_save_account(self, text: str, mark: str = "") -> bool:
         if not extract_account_url(text):
@@ -708,37 +710,35 @@ class ClickCore:
             return False
         # 跟下载时一样先认清是不是账号主页：作品/合集链接
         # 不能存进账号列表，短链也统一成主页链接免得重复存
-        links = await self.engine.links.run(parse_links_text(text), "user")
+        links = await self.engine.links_tiktok.run(parse_links_text(text), "user")
         if not links:
             message = "没认出这是账号主页链接，没有保存。检查一下链接再试。"
             self.log(message)
             self.feedback("saved", message)
             return False
         sec_user_id = str(links[0]).strip()
-        url = f"https://www.douyin.com/user/{sec_user_id}"
+        # 存 @username 主页链接（短链原样存），不用 secUid 拼假链接
+        urls = canonical_account_urls(text)
+        url = urls[0] if urls else extract_account_url(text)
         if not (mark or "").strip():
             mark = await self._nickname_if_needed(url, sec_user_id=sec_user_id)
         await self._store_saved_account(url, mark=mark)
         return True
 
-    async def _auto_save_account(self, links: list) -> None:
+    async def _auto_save_account(self, links: list, text: str = "") -> None:
         """粘贴主页链接下载时自动保存这些主播。
 
-        统一存主页链接，同一个主播不管用短链还是主页链接
-        下，都去重成一份。备注昵称下载完再补，不拖慢开始。
+        存 @username 主页链接（短链原样存），同一个主播去重成
+        一份。备注昵称下载完再补，不拖慢开始。links 是引擎认出
+        的 secUid 列表，只用来确认这是账号主页，不拼进链接里。
         """
-        for sec_user_id in links:
-            sec_user_id = str(sec_user_id).strip()
-            if sec_user_id:
-                await self._store_saved_account(
-                    f"https://www.douyin.com/user/{sec_user_id}",
-                    auto=True,
-                )
+        for url in canonical_account_urls(text):
+            await self._store_saved_account(url, auto=True)
 
     def _find_saved_account(self, url: str) -> dict | None:
         key = _account_key(url)
         data = self.app.settings.read()
-        for item in data.get("accounts_urls") or []:
+        for item in data.get("accounts_urls_tiktok") or []:
             if isinstance(item, dict) and _account_key(
                 str(item.get("url") or "")
             ) == key:
@@ -753,7 +753,7 @@ class ClickCore:
         try:
             info = await asyncio.wait_for(
                 self.engine.get_user_info_data(
-                    False, sec_user_id=sec_user_id
+                    True, sec_user_id=sec_user_id
                 ),
                 timeout=15,
             )
@@ -774,11 +774,8 @@ class ClickCore:
         if existing is not None and str(existing.get("mark") or "").strip():
             return ""
         if not sec_user_id:
-            match = _USER_ID_RE.search(url or "")
-            sec_user_id = match.group(1) if match else ""
-        if not sec_user_id:
             try:
-                sec_user_id = await self.engine.check_sec_user_id(url, False)
+                sec_user_id = await self.engine.check_sec_user_id(url, True)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -809,7 +806,7 @@ class ClickCore:
         if not nicknames:
             return
         data = self.app.settings.read()
-        accounts = data.get("accounts_urls") or []
+        accounts = data.get("accounts_urls_tiktok") or []
         changed = []
         for item in accounts:
             if not isinstance(item, dict):
@@ -820,7 +817,7 @@ class ClickCore:
                 changed.append(nicknames[key])
         if not changed:
             return
-        data["accounts_urls"] = accounts
+        data["accounts_urls_tiktok"] = accounts
         self.app.settings.update(data)
         self._sync_saved_accounts()
         self._emit("saved_accounts", self.list_saved_accounts())
@@ -832,7 +829,7 @@ class ClickCore:
         data = self.app.settings.read()
         accounts = [
             item
-            for item in (data.get("accounts_urls") or [])
+            for item in (data.get("accounts_urls_tiktok") or [])
             if isinstance(item, dict) and str(item.get("url") or "").strip()
         ]
         key = _account_key(url)
@@ -852,7 +849,7 @@ class ClickCore:
                     item["mark"] = mark.strip()
                     changed = True
                 if changed:
-                    data["accounts_urls"] = accounts
+                    data["accounts_urls_tiktok"] = accounts
                     self.app.settings.update(data)
                     self._sync_saved_accounts()
                     self._emit("saved_accounts", self.list_saved_accounts())
@@ -877,7 +874,7 @@ class ClickCore:
                 "enable": True,
             }
         )
-        data["accounts_urls"] = accounts
+        data["accounts_urls_tiktok"] = accounts
         self.app.settings.update(data)
         self._sync_saved_accounts()
         self._emit("saved_accounts", self.list_saved_accounts())
@@ -888,7 +885,7 @@ class ClickCore:
 
     async def job_delete_saved_account(self, url: str) -> bool:
         data = self.app.settings.read()
-        accounts = data.get("accounts_urls") or []
+        accounts = data.get("accounts_urls_tiktok") or []
         kept = []
         removed = None
         for item in accounts:
@@ -906,7 +903,7 @@ class ClickCore:
             self.feedback("saved", message)
             self._emit("saved_accounts", self.list_saved_accounts())
             return False
-        data["accounts_urls"] = kept
+        data["accounts_urls_tiktok"] = kept
         self.app.settings.update(data)
         self._sync_saved_accounts()
         self._emit("saved_accounts", self.list_saved_accounts())
@@ -935,7 +932,7 @@ class ClickCore:
             self.log(message)
             self.feedback("settings", message)
             return True
-        if self.app.cookie.run(cookie, tiktok=False):
+        if self.app.cookie.run(cookie, tiktok=True):
             await self._refresh_engine()
             message = "Cookie 已保存。"
             self.log(message)
@@ -946,35 +943,6 @@ class ClickCore:
         self.feedback("settings", message)
         return False
 
-    async def job_recover_cookie(self) -> bool:
-        """「自动找回 Cookie」：重新搜索旧文件夹并补，结果
-        直接显示在设置页。补上了就重读设置马上生效。"""
-        try:
-            if self._cookie_recoverer is not None:
-                result = self._cookie_recoverer()
-            else:
-                from ..app_paths import recover_cookie
-
-                result = recover_cookie()
-        except Exception as error:  # noqa: BLE001 - 结果要显示给用户
-            message = f"自动找回出错：{error}"
-            self.log(message)
-            self.feedback("settings", message)
-            return False
-        result = result or {}
-        if result.get("found"):
-            await self._refresh_engine()
-            message = "找到现成 Cookie 并补上了，不用重新填。"
-        elif result.get("already_valid"):
-            message = "Cookie 已经保存好了，不用重新填。"
-        else:
-            diagnostic = result.get("diagnostic_path") or ""
-            message = "没找到现成 Cookie。"
-            if diagnostic:
-                message += f"诊断日志在：{diagnostic}，把这个文件发回来能定位。"
-        self.log(message)
-        self.feedback("settings", message)
-        return bool(result.get("found") or result.get("already_valid"))
 
     async def job_set_dark_mode(self, enabled: bool) -> bool:
         data = self.app.settings.read()
@@ -1088,7 +1056,7 @@ _BORDER = "#D4D4D4"
 _FONT = ("Microsoft YaHei UI", 11)
 _FONT_SMALL = ("Microsoft YaHei UI", 10)
 
-_LINK_HINT = "把账号主页链接粘贴到这里（整段分享文字也可以），点开始下载并自动保存这个主播"
+_LINK_HINT = "把 TikTok 账号主页链接粘贴到这里（整段分享文字也可以），点开始下载并自动保存这个主播"
 
 _RULE_GROUPS = (
     (
@@ -1142,7 +1110,7 @@ def run_click(core: ClickCore | None = None) -> None:
             root.tk.call("tk", "scaling", dpi / 72)
         except tk.TclError:
             pass
-    root.title(f"抖音下载器 v5.8.1003 点击版（{BUILD_LABEL}）")
+    root.title(f"TikTok下载器 v1.0 点击版（{BUILD_LABEL}）")
     screen_width = root.winfo_screenwidth()
     screen_height = root.winfo_screenheight()
     width, height = window_size(screen_width, screen_height)
@@ -1300,7 +1268,7 @@ def run_click(core: ClickCore | None = None) -> None:
     # ---------- 顶部 ----------
     header = ttk.Frame(root)
     header.pack(fill="x", padx=14, pady=(10, 2))
-    ttk.Label(header, text="抖音下载器 v5.8.1003 点击版", style="Title.TLabel").pack(
+    ttk.Label(header, text="TikTok下载器 v1.0 点击版", style="Title.TLabel").pack(
         side="left"
     )
     status_var = tk.StringVar(value="正在准备…")
@@ -1570,7 +1538,7 @@ def run_click(core: ClickCore | None = None) -> None:
     page_set = ttk.Frame(notebook)
     notebook.add(page_set, text="设置")
 
-    ttk.Label(page_set, text="Cookie（登录凭证）", style="Title.TLabel").pack(
+    ttk.Label(page_set, text="TikTok Cookie（登录凭证）", style="Title.TLabel").pack(
         anchor="w", padx=12, pady=(12, 2)
     )
     cookie_status_var = tk.StringVar(value="当前状态：正在确认 Cookie…")
@@ -1624,18 +1592,7 @@ def run_click(core: ClickCore | None = None) -> None:
     btn_save_cookie = ttk.Button(cookie_row, text="保存 Cookie", command=save_cookie)
     btn_save_cookie.pack(side="left", padx=8)
 
-    def recover_cookie_click() -> None:
-        ok, error = core.submit(
-            "自动找回 Cookie", lambda: core.job_recover_cookie()
-        )
-        if not ok:
-            messagebox.showwarning("暂时不能找回", error, parent=root)
-
-    btn_recover_cookie = ttk.Button(
-        cookie_row, text="自动找回 Cookie", command=recover_cookie_click
-    )
-    btn_recover_cookie.pack(side="left")
-    busy_widgets.extend([btn_save_cookie, btn_recover_cookie])
+    busy_widgets.append(btn_save_cookie)
     settings_feedback_var = tk.StringVar(value="")
     ttk.Label(
         page_set, textvariable=settings_feedback_var, style="Sub.TLabel"
