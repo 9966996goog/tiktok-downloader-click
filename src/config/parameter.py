@@ -199,12 +199,10 @@ class Parameter:
         self.live_qualities = self.__check_live_qualities(live_qualities)
         self.original_quality = self.check_bool_false(original_quality)
         self.dark_mode = dark_mode is not False
-        self.douyin_platform = self.check_bool_true(
-            douyin_platform,
-        )
-        # 本版本已删除 TikTok（海外版）下载功能，平台开关强制关闭，
-        # 即使旧配置文件里写的是 true 也不再生效
-        self.tiktok_platform = False
+        # TikTok 点击版：只开 TikTok 平台，抖音平台强制关闭，
+        # 即使配置文件里写反了也不生效，免得串到抖音
+        self.douyin_platform = False
+        self.tiktok_platform = True
         # 自定义下载规则（主菜单“下载规则设置”可修改）
         self.album_threshold = self.__check_album_threshold(album_threshold)
         self.live_folder_music = self.check_bool_true(live_folder_music)

@@ -111,8 +111,8 @@ class Settings:
         "live_qualities": "",
         "original_quality": False,
         "dark_mode": True,
-        "douyin_platform": True,
-        "tiktok_platform": False,  # 本版本已删除 TikTok（海外版）功能
+        "douyin_platform": False,
+        "tiktok_platform": True,  # TikTok 点击版只开 TikTok 平台
         "browser_info": {
             "impersonate": IMPERSONATE,
             "pc_libra_divert": "Mac",
