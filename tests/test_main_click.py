@@ -26,10 +26,14 @@ class FakeLinks:
         if type_ == "user":
             import re
 
-            match = re.search(r"/user/([A-Za-z0-9_-]+)", url)
+            if "/video/" in url or "/photo/" in url:
+                return []
+            match = re.search(r"tiktok\.com/@([A-Za-z0-9_.-]+)", url)
             if match:
-                return [match.group(1)]
-            return ["sec123"] if "v.douyin.com" in url else []
+                return ["sec-" + match.group(1)]
+            if "vt.tiktok.com" in url or "vm.tiktok.com" in url:
+                return ["sec123"]
+            return []
         return []
 
 
@@ -53,7 +57,7 @@ class FakeEngine:
     def __init__(self, parameter, database, server_mode=False):
         assert server_mode is True  # 只关进度条绘制，不动下载路径
         self.parameter = parameter
-        self.links = FakeLinks()
+        self.links_tiktok = FakeLinks()
         self.extractor = FakeExtractor()
         self.downloader = FakeDownloader()
         self.ffmpeg = True
@@ -63,7 +67,7 @@ class FakeEngine:
     async def _TikTok__account_detail_handle(self, links, tiktok=False):
         self.calls.append(("account_handle", links, tiktok))
 
-    async def account_detail_batch(self):
+    async def account_detail_batch_tiktok(self):
         self.calls.append(("account_saved",))
 
     async def get_user_info_data(self, tiktok=False, cookie=None, proxy=None, sec_user_id=""):
@@ -83,7 +87,7 @@ class FakeSettings:
         self.data = {
             "album_threshold": 2,
             # 原版默认那条空链接
-            "accounts_urls": [
+            "accounts_urls_tiktok": [
                 {
                     "mark": "",
                     "url": "",
@@ -110,11 +114,13 @@ class FakeCookie:
     def __init__(self):
         self.console = None
         self.saved = None
+        self.saved_tiktok = None
 
     def run(self, cookie, tiktok=False):
         if "sessionid" not in cookie:
             return False
         self.saved = cookie
+        self.saved_tiktok = tiktok
         return True
 
 
@@ -156,12 +162,12 @@ class FakeApp:
         self.database = FakeDatabase()
         self.recorder = FakeRecorder()
         self.parameter = SimpleNamespace(
-            cookie_state=True,
-            cookie_dict={"sessionid_ss": "saved-secret", "foo": "bar"},
-            cookie_str="",
+            cookie_tiktok_state=True,
+            cookie_dict_tiktok={"sessionid_ss": "saved-secret", "foo": "bar"},
+            cookie_str_tiktok="",
             root=Path("/tmp"),
             folder_name="Download",
-            accounts_urls=[],
+            accounts_urls_tiktok=[],
             album_threshold=2,
             live_folder_music=True,
             video_root_mode=True,
@@ -193,9 +199,9 @@ class FakeApp:
         self.checked_settings += 1
         # 模拟原版重读设置：已保存账号同步到 parameter（空链接和
         # 停用的会被原版 check_urls_params 过滤掉）
-        self.parameter.accounts_urls = [
+        self.parameter.accounts_urls_tiktok = [
             SimpleNamespace(**item)
-            for item in self.settings.data.get("accounts_urls") or []
+            for item in self.settings.data.get("accounts_urls_tiktok") or []
             if item.get("url") and item.get("enable", True)
         ]
 
@@ -208,12 +214,12 @@ class FakeApp:
         self.console.info("当前已是最新正式版")
 
 
-def make_core(monkeypatch, disclaimer=1, cookie_recoverer=None):
+def make_core(monkeypatch, disclaimer=1):
     monkeypatch.setattr(main_click, "TikTok", FakeEngine)
     FakeEngine.instances.clear()
     FakeEngine.nickname = ""
     app = FakeApp(disclaimer=disclaimer)
-    core = ClickCore(app_factory=lambda: app, cookie_recoverer=cookie_recoverer)
+    core = ClickCore(app_factory=lambda: app)
     core.start()
     return core, app
 
@@ -264,7 +270,7 @@ def test_download_page_only_account_link():
 
 
 def test_parse_links_text_keeps_share_text():
-    text = "  复制打开抖音，看看【某人】 https://v.douyin.com/abc/  "
+    text = "  复制打开TikTok，看看【某人】 https://vt.tiktok.com/abc/  "
     assert parse_links_text(text) == text.strip()
     assert parse_links_text("") == ""
     assert parse_links_text(None) == ""
@@ -275,7 +281,7 @@ def test_account_link_and_saved_jobs(monkeypatch):
     try:
         wait_event(core, "ready")
         submit_and_wait(
-            core, "账号", lambda: core.job_account_link("https://douyin.com/user/x")
+            core, "账号", lambda: core.job_account_link("https://www.tiktok.com/@x")
         )
         engine = FakeEngine.instances[-1]
         # 任务结束后引擎会重建，调用记录在上一个引擎上
@@ -284,7 +290,7 @@ def test_account_link_and_saved_jobs(monkeypatch):
         submit_and_wait(
             core, "保存账号",
             lambda: core.job_save_account(
-                "https://www.douyin.com/user/MS4wLjABAAAAtest", "测试主播"
+                "https://www.tiktok.com/@ms4wljabaaaatest", "测试主播"
             ),
         )
         submit_and_wait(core, "已保存账号", core.job_account_saved)
@@ -312,7 +318,7 @@ def test_stop_cancels_and_can_start_again(monkeypatch):
         # 停了之后能再开始下一次
         submit_and_wait(
             core, "保存账号",
-            lambda: core.job_save_account("https://www.douyin.com/user/abc123"),
+            lambda: core.job_save_account("https://www.tiktok.com/@abc123"),
         )
         submit_and_wait(core, "已保存账号", core.job_account_saved)
     finally:
@@ -329,6 +335,7 @@ def test_cookie_toggle_rules_and_records(monkeypatch):
             lambda: core.job_save_cookie("sessionid=abc; other=1"),
         )
         assert app.cookie.saved.startswith("sessionid=")
+        assert app.cookie.saved_tiktok is True
         submit_and_wait(core, "切换记录", lambda: core.job_toggle("Record"))
         assert app.config["Record"] == 0
         submit_and_wait(core, "切换日志", lambda: core.job_toggle("Logger"))
@@ -392,10 +399,10 @@ def drain_logs(core):
 
 
 def test_extract_account_url_from_share_text():
-    text = "复制打开抖音，看看【某主播】 https://v.douyin.com/iAbCdEf/ 好看"
-    assert extract_account_url(text) == "https://v.douyin.com/iAbCdEf/"
-    assert extract_account_url("https://www.douyin.com/user/MS4w123?from=1") == (
-        "https://www.douyin.com/user/MS4w123?from=1"
+    text = "复制打开TikTok，看看【某主播】 https://vt.tiktok.com/iAbCdEf/ 好看"
+    assert extract_account_url(text) == "https://vt.tiktok.com/iAbCdEf/"
+    assert extract_account_url("https://www.tiktok.com/@ms4w123?from=1") == (
+        "https://www.tiktok.com/@ms4w123?from=1"
     )
     assert extract_account_url("没有链接的一段话") == ""
     assert extract_account_url("") == ""
@@ -419,15 +426,15 @@ def test_saved_accounts_save_dedupe_delete_and_download(monkeypatch):
         submit_and_wait(
             core, "保存账号",
             lambda: core.job_save_account(
-                "看看【甲主播】 https://www.douyin.com/user/MS4wAAA 好看",
+                "看看【甲主播】 https://www.tiktok.com/@ms4waaa 好看",
                 "甲主播",
             ),
         )
-        saved = app.settings.data["accounts_urls"]
+        saved = app.settings.data["accounts_urls_tiktok"]
         assert saved == [
             {
                 "mark": "甲主播",
-                "url": "https://www.douyin.com/user/MS4wAAA",
+                "url": "https://www.tiktok.com/@ms4waaa",
                 "tab": "post",
                 "earliest": "",
                 "latest": "",
@@ -438,13 +445,13 @@ def test_saved_accounts_save_dedupe_delete_and_download(monkeypatch):
         assert rows == [
             {
                 "mark": "甲主播",
-                "url": "https://www.douyin.com/user/MS4wAAA",
+                "url": "https://www.tiktok.com/@ms4waaa",
                 "enable": True,
             }
         ]
         # 保存马上生效：parameter 里已经有了，不用重启
-        assert [a.url for a in app.parameter.accounts_urls] == [
-            "https://www.douyin.com/user/MS4wAAA"
+        assert [a.url for a in app.parameter.accounts_urls_tiktok] == [
+            "https://www.tiktok.com/@ms4waaa"
         ]
 
         # 同一个账号换个带参数的链接再存：去重并提示
@@ -452,17 +459,17 @@ def test_saved_accounts_save_dedupe_delete_and_download(monkeypatch):
         logs = submit_and_wait(
             core, "保存账号",
             lambda: core.job_save_account(
-                "https://www.douyin.com/user/MS4wAAA?from_tab=1", "别的名字"
+                "https://www.tiktok.com/@ms4waaa?from_tab=1", "别的名字"
             ),
         )
-        assert len(app.settings.data["accounts_urls"]) == 1
+        assert len(app.settings.data["accounts_urls_tiktok"]) == 1
         assert any("已保存过" in line for line in logs + drain_logs(core))
 
         # 没链接的文字不存
         submit_and_wait(
             core, "保存账号", lambda: core.job_save_account("随便一段话")
         )
-        assert len(app.settings.data["accounts_urls"]) == 1
+        assert len(app.settings.data["accounts_urls_tiktok"]) == 1
 
         # 保存后马上能用已保存账号下载（走原版 account_detail_batch）
         submit_and_wait(core, "已保存账号", core.job_account_saved)
@@ -473,11 +480,11 @@ def test_saved_accounts_save_dedupe_delete_and_download(monkeypatch):
         submit_and_wait(
             core, "删除保存的账号",
             lambda: core.job_delete_saved_account(
-                "https://www.douyin.com/user/MS4wAAA"
+                "https://www.tiktok.com/@ms4waaa"
             ),
         )
         assert core.list_saved_accounts() == []
-        assert app.parameter.accounts_urls == []
+        assert app.parameter.accounts_urls_tiktok == []
     finally:
         core.shutdown()
 
@@ -487,10 +494,10 @@ def test_existing_saved_accounts_listed_and_deletable(monkeypatch):
     core, app = make_core(monkeypatch)
     try:
         wait_event(core, "ready")
-        app.settings.data["accounts_urls"] = [
+        app.settings.data["accounts_urls_tiktok"] = [
             {
                 "mark": "老账号",
-                "url": "https://www.douyin.com/user/MS4wOLD",
+                "url": "https://www.tiktok.com/@ms4wold",
                 "tab": "post",
                 "earliest": "2024-01-01",
                 "latest": "",
@@ -498,7 +505,7 @@ def test_existing_saved_accounts_listed_and_deletable(monkeypatch):
             },
             {
                 "mark": "停用的",
-                "url": "https://www.douyin.com/user/MS4wOFF",
+                "url": "https://www.tiktok.com/@ms4woff",
                 "tab": "",
                 "earliest": "",
                 "latest": "",
@@ -512,9 +519,9 @@ def test_existing_saved_accounts_listed_and_deletable(monkeypatch):
         # 再保存一个新账号，老账号的 tab/earliest 原样保留
         submit_and_wait(
             core, "保存账号",
-            lambda: core.job_save_account("https://www.douyin.com/user/MS4wNEW"),
+            lambda: core.job_save_account("https://www.tiktok.com/@ms4wnew"),
         )
-        saved = app.settings.data["accounts_urls"]
+        saved = app.settings.data["accounts_urls_tiktok"]
         assert len(saved) == 3
         assert saved[0]["tab"] == "post"
         assert saved[0]["earliest"] == "2024-01-01"
@@ -523,7 +530,7 @@ def test_existing_saved_accounts_listed_and_deletable(monkeypatch):
         submit_and_wait(
             core, "删除保存的账号",
             lambda: core.job_delete_saved_account(
-                "https://www.douyin.com/user/MS4wOLD"
+                "https://www.tiktok.com/@ms4wold"
             ),
         )
         assert [r["mark"] for r in core.list_saved_accounts()] == ["停用的", ""]
@@ -535,10 +542,10 @@ def test_saved_one_download_only_selected_and_all(monkeypatch):
     core, app = make_core(monkeypatch)
     try:
         wait_event(core, "ready")
-        app.settings.data["accounts_urls"] = [
+        app.settings.data["accounts_urls_tiktok"] = [
             {
                 "mark": "甲主播",
-                "url": "https://www.douyin.com/user/MS4wAAA",
+                "url": "https://www.tiktok.com/@ms4waaa",
                 "tab": "post",
                 "earliest": "2024-01-01",
                 "latest": "",
@@ -546,7 +553,7 @@ def test_saved_one_download_only_selected_and_all(monkeypatch):
             },
             {
                 "mark": "乙主播",
-                "url": "https://www.douyin.com/user/MS4wBBB",
+                "url": "https://www.tiktok.com/@ms4wbbb",
                 "tab": "",
                 "earliest": "",
                 "latest": "",
@@ -566,18 +573,18 @@ def test_saved_one_download_only_selected_and_all(monkeypatch):
         submit_and_wait(
             core, "下载这个主播",
             lambda: core.job_account_saved_one(
-                "https://www.douyin.com/user/MS4wBBB"
+                "https://www.tiktok.com/@ms4wbbb"
             ),
         )
         all_calls = [c for e in FakeEngine.instances for c in e.calls]
         deals = [c for c in all_calls if c[0] == "deal_one"]
         assert len(deals) == 1
-        assert deals[0][2] == "sec-from-MS4wBBB"
+        assert deals[0][2] == "sec-from-@ms4wbbb"
         assert deals[0][3]["mark"] == "乙主播"
-        assert deals[0][3]["tiktok"] is False
+        assert deals[0][3]["tiktok"] is True
         assert ("account_saved",) not in all_calls
 
-        # 下载全部主播：走原版 account_detail_batch
+        # 下载全部主播：走原版 account_detail_batch_tiktok
         submit_and_wait(core, "下载全部主播", core.job_account_saved)
         all_calls = [c for e in FakeEngine.instances for c in e.calls]
         assert ("account_saved",) in all_calls
@@ -586,7 +593,7 @@ def test_saved_one_download_only_selected_and_all(monkeypatch):
         logs = submit_and_wait(
             core, "下载这个主播",
             lambda: core.job_account_saved_one(
-                "https://www.douyin.com/user/MS4wGONE"
+                "https://www.tiktok.com/@ms4wgone"
             ),
         )
         assert any("不在保存列表" in line for line in logs)
@@ -613,13 +620,13 @@ def test_paste_account_download_auto_saves_account(monkeypatch):
         logs = submit_and_wait(
             core, "账号",
             lambda: core.job_account_link(
-                "看看【甲主播】 https://www.douyin.com/user/MS4wAAA 好看"
+                "看看【甲主播】 https://www.tiktok.com/@ms4waaa 好看"
             ),
         )
-        assert app.settings.data["accounts_urls"] == [
+        assert app.settings.data["accounts_urls_tiktok"] == [
             {
                 "mark": "",
-                "url": "https://www.douyin.com/user/MS4wAAA",
+                "url": "https://www.tiktok.com/@ms4waaa",
                 "tab": "post",
                 "earliest": "",
                 "latest": "",
@@ -636,10 +643,10 @@ def test_paste_account_download_auto_saves_account(monkeypatch):
         logs = submit_and_wait(
             core, "账号",
             lambda: core.job_account_link(
-                "https://www.douyin.com/user/MS4wAAA?from_tab=1"
+                "https://www.tiktok.com/@ms4waaa?from_tab=1"
             ),
         )
-        assert len(app.settings.data["accounts_urls"]) == 1
+        assert len(app.settings.data["accounts_urls_tiktok"]) == 1
         assert any(
             "已保存过" in line for line in logs + drain_logs(core)
         )
@@ -648,7 +655,7 @@ def test_paste_account_download_auto_saves_account(monkeypatch):
         submit_and_wait(
             core, "删除保存的账号",
             lambda: core.job_delete_saved_account(
-                "https://www.douyin.com/user/MS4wAAA"
+                "https://www.tiktok.com/@ms4waaa"
             ),
         )
         assert core.list_saved_accounts() == []
@@ -665,10 +672,10 @@ def test_auto_save_fills_nickname_mark(monkeypatch):
         logs = submit_and_wait(
             core, "账号",
             lambda: core.job_account_link(
-                "https://www.douyin.com/user/MS4wAAA"
+                "https://www.tiktok.com/@ms4waaa"
             ),
         )
-        saved = app.settings.data["accounts_urls"]
+        saved = app.settings.data["accounts_urls_tiktok"]
         assert len(saved) == 1
         assert saved[0]["mark"] == "甲主播"
         assert core.list_saved_accounts()[0]["mark"] == "甲主播"
@@ -679,11 +686,11 @@ def test_auto_save_fills_nickname_mark(monkeypatch):
         submit_and_wait(
             core, "账号",
             lambda: core.job_account_link(
-                "https://www.douyin.com/user/MS4wAAA"
+                "https://www.tiktok.com/@ms4waaa"
             ),
         )
-        assert app.settings.data["accounts_urls"][0]["mark"] == "甲主播"
-        assert len(app.settings.data["accounts_urls"]) == 1
+        assert app.settings.data["accounts_urls_tiktok"][0]["mark"] == "甲主播"
+        assert len(app.settings.data["accounts_urls_tiktok"]) == 1
     finally:
         core.shutdown()
 
@@ -699,27 +706,27 @@ def test_manual_save_without_mark_fills_nickname_and_empty_mark_later(
         submit_and_wait(
             core, "保存账号",
             lambda: core.job_save_account(
-                "https://www.douyin.com/user/MS4wBBB"
+                "https://www.tiktok.com/@ms4wbbb"
             ),
         )
-        assert app.settings.data["accounts_urls"][0]["mark"] == "乙主播"
+        assert app.settings.data["accounts_urls_tiktok"][0]["mark"] == "乙主播"
 
         # 用户自己填了备注：不覆盖
         FakeEngine.nickname = "不该用的名字"
         submit_and_wait(
             core, "保存账号",
             lambda: core.job_save_account(
-                "https://www.douyin.com/user/MS4wCCC", "我填的名字"
+                "https://www.tiktok.com/@ms4wccc", "我填的名字"
             ),
         )
-        marks = [a["mark"] for a in app.settings.data["accounts_urls"]]
+        marks = [a["mark"] for a in app.settings.data["accounts_urls_tiktok"]]
         assert marks == ["乙主播", "我填的名字"]
 
         # 已保存但备注为空，之后下载到他时补上
-        app.settings.data["accounts_urls"].append(
+        app.settings.data["accounts_urls_tiktok"].append(
             {
                 "mark": "",
-                "url": "https://www.douyin.com/user/MS4wDDD",
+                "url": "https://www.tiktok.com/@ms4wddd",
                 "tab": "",
                 "earliest": "",
                 "latest": "",
@@ -730,10 +737,10 @@ def test_manual_save_without_mark_fills_nickname_and_empty_mark_later(
         submit_and_wait(
             core, "账号",
             lambda: core.job_account_link(
-                "https://www.douyin.com/user/MS4wDDD"
+                "https://www.tiktok.com/@ms4wddd"
             ),
         )
-        marks = [a["mark"] for a in app.settings.data["accounts_urls"]]
+        marks = [a["mark"] for a in app.settings.data["accounts_urls_tiktok"]]
         assert marks == ["乙主播", "我填的名字", "丁主播"]
     finally:
         core.shutdown()
@@ -747,10 +754,10 @@ def test_no_nickname_does_not_block_save_or_download(monkeypatch):
         submit_and_wait(
             core, "账号",
             lambda: core.job_account_link(
-                "https://www.douyin.com/user/MS4wEEE"
+                "https://www.tiktok.com/@ms4weee"
             ),
         )
-        saved = app.settings.data["accounts_urls"]
+        saved = app.settings.data["accounts_urls_tiktok"]
         assert len(saved) == 1
         assert saved[0]["mark"] == ""
         all_calls = [c for e in FakeEngine.instances for c in e.calls]
@@ -787,17 +794,18 @@ def test_manual_save_rejects_non_homepage_and_canonicalizes(monkeypatch):
         submit_and_wait(
             core, "保存账号",
             lambda: core.job_save_account(
-                "https://www.douyin.com/video/1234567890123456789"
+                "https://www.tiktok.com/@aaa/video/1234567890123456789"
             ),
         )
         assert core.list_saved_accounts() == []
-        # 短链保存统一成主页链接
+        # 短链原样保存（引擎下载时会跟随跳转认主页），
+        # 不用 secUid 拼假的 @ 链接
         submit_and_wait(
             core, "保存账号",
-            lambda: core.job_save_account("https://v.douyin.com/iAbCdEf/"),
+            lambda: core.job_save_account("https://vt.tiktok.com/iAbCdEf/"),
         )
         assert core.list_saved_accounts()[0]["url"] == (
-            "https://www.douyin.com/user/sec123"
+            "https://vt.tiktok.com/iAbCdEf/"
         )
     finally:
         core.shutdown()
@@ -807,10 +815,10 @@ def test_disabled_saved_account_download_one_enables_it(monkeypatch):
     core, app = make_core(monkeypatch)
     try:
         wait_event(core, "ready")
-        app.settings.data["accounts_urls"] = [
+        app.settings.data["accounts_urls_tiktok"] = [
             {
                 "mark": "停用的",
-                "url": "https://www.douyin.com/user/MS4wOFF",
+                "url": "https://www.tiktok.com/@ms4woff",
                 "tab": "",
                 "earliest": "",
                 "latest": "",
@@ -824,50 +832,28 @@ def test_disabled_saved_account_download_one_enables_it(monkeypatch):
         submit_and_wait(
             core, "下载这个主播",
             lambda: core.job_account_saved_one(
-                "https://www.douyin.com/user/MS4wOFF"
+                "https://www.tiktok.com/@ms4woff"
             ),
         )
-        assert app.settings.data["accounts_urls"][0]["enable"] is True
+        assert app.settings.data["accounts_urls_tiktok"][0]["enable"] is True
         all_calls = [c for e in FakeEngine.instances for c in e.calls]
         assert any(c[0] == "deal_one" for c in all_calls)
     finally:
         core.shutdown()
 
 
-def test_build_label_and_manual_recover_cookie(monkeypatch):
-    assert main_click.BUILD_LABEL == "12月31日选文件夹版"
-    calls = []
-
-    def recoverer():
-        calls.append(1)
-        if len(calls) == 1:
-            return {"found": True, "already_valid": False}
-        return {
-            "found": False,
-            "already_valid": False,
-            "diagnostic_path": "C:/桌面/抖音下载器点击版/Cookie诊断日志.txt",
-        }
-
-    core, app = make_core(monkeypatch, cookie_recoverer=recoverer)
+def test_build_label_and_no_cookie_recovery(monkeypatch):
+    # TikTok 版不从抖音文件夹找回 Cookie：没有自动找回功能
+    assert main_click.BUILD_LABEL == "v1.0选文件夹版"
+    assert not hasattr(ClickCore, "job_recover_cookie")
+    core, _app = make_core(monkeypatch)
     try:
         _status, seen = wait_event(core, "ready")
         logs = [payload for kind, payload in seen if kind == "log"]
-        assert any("12月31日选文件夹版" in line for line in logs)
-        checked_before = app.checked_settings
-        logs = submit_and_wait(
-            core, "自动找回 Cookie", core.job_recover_cookie
-        )
-        assert any("补上了" in line for line in logs + drain_logs(core))
-        # 补上后重读设置，马上生效
-        assert app.checked_settings > checked_before
-        logs = submit_and_wait(
-            core, "自动找回 Cookie", core.job_recover_cookie
-        )
-        all_logs = logs + drain_logs(core)
-        assert any("没找到现成 Cookie" in line for line in all_logs)
-        assert any("Cookie诊断日志.txt" in line for line in all_logs)
+        assert any("v1.0选文件夹版" in line for line in logs)
     finally:
         core.shutdown()
+
 
 
 def test_saved_cookie_shown_in_settings_box(monkeypatch):
@@ -886,8 +872,8 @@ def test_saved_cookie_shown_in_settings_box(monkeypatch):
         assert status["cookie_saved"] is True
         assert status["cookie_text"] == "sessionid_ss=saved-secret; foo=bar"
         # 字符串存法也原样进状态，界面照着填框
-        app.parameter.cookie_dict = {}
-        app.parameter.cookie_str = "sessionid_ss=str-secret; foo=bar"
+        app.parameter.cookie_dict_tiktok = {}
+        app.parameter.cookie_str_tiktok = "sessionid_ss=str-secret; foo=bar"
         status = core.status()
         assert status["cookie_saved"] is True
         assert status["cookie_text"] == "sessionid_ss=str-secret; foo=bar"
@@ -950,14 +936,14 @@ def test_empty_tab_is_post_without_warning_and_saved_tab_post(monkeypatch):
         submit_and_wait(
             core, "账号",
             lambda: core.job_account_link(
-                "https://www.douyin.com/user/MS4wAAA"
+                "https://www.tiktok.com/@ms4waaa"
             ),
         )
-        assert app.settings.data["accounts_urls"][0]["tab"] == "post"
-        assert app.parameter.accounts_urls[0].tab == "post"
-        app.settings.data["accounts_urls"][0]["tab"] = ""
+        assert app.settings.data["accounts_urls_tiktok"][0]["tab"] == "post"
+        assert app.parameter.accounts_urls_tiktok[0].tab == "post"
+        app.settings.data["accounts_urls_tiktok"][0]["tab"] = ""
         core._sync_saved_accounts()
-        assert app.parameter.accounts_urls[0].tab == "post"
+        assert app.parameter.accounts_urls_tiktok[0].tab == "post"
     finally:
         core.shutdown()
 
@@ -1008,28 +994,19 @@ def test_download_404_does_not_retry_five_times(tmp_path):
     assert not any("重试" in line for line in warnings)
 
 
-def test_standard_account_link_parsed_locally_without_request():
-    # 保存账号存的标准主页链接本地就能认 ID，不该再联网
-    # 请求主页并等随机延迟；短链才走联网解析
-    from src.link.extractor import Extractor
+def test_tiktok_account_link_pattern():
+    # TikTok 主页链接认 @username；保存账号存这种链接，
+    # 引擎下载时再从主页认 secUid
+    from src.link.extractor import ExtractorTikTok
 
-    extractor = object.__new__(Extractor)
-    calls = []
-
-    class FakeRequester:
-        async def run(self, text, proxy=None):
-            calls.append(text)
-            return "https://www.douyin.com/user/MS4wShortResolved"
-
-    extractor.requester = FakeRequester()
-    result = asyncio.run(
-        extractor.run("https://www.douyin.com/user/MS4wAAA", "user")
+    match = ExtractorTikTok.account_link.search(
+        "看看 https://www.tiktok.com/@some.user 好看"
     )
-    assert result == ["MS4wAAA"]
-    assert calls == []
-    result = asyncio.run(extractor.run("https://v.douyin.com/abc/", "user"))
-    assert result == ["MS4wShortResolved"]
-    assert len(calls) == 1
+    assert match.group(1) == "https://www.tiktok.com/@some.user"
+    assert ExtractorTikTok.account_link.search(
+        "https://www.douyin.com/user/MS4wAAA"
+    ) is None
+
 
 
 def test_data_request_wait_moved_before_next_request(monkeypatch):
@@ -1077,9 +1054,9 @@ def test_log_wording_not_nagging():
         "创建默认配置文件 settings.json 成功！",
         "请参考项目文档的快速入门部分，设置 Cookie 后重新运行程序！",
         "建议根据实际使用需求修改配置文件 settings.json！",
-        "配置文件 cookie 参数未设置，抖音平台功能可能无法正常使用",
-        "当前 抖音 Cookie 已登录",
-        "写入 抖音 Cookie 成功！",
+        "配置文件 cookie_tiktok 参数未设置，TikTok 平台功能可能无法正常使用",
+        "当前 TikTok Cookie 已登录",
+        "写入 TikTok Cookie 成功！",
         "开始提取作品数据",
         "筛选处理后作品数量: 55",
     ):
@@ -1200,3 +1177,13 @@ def test_dark_mode_default_on_and_remembered(tmp_path, monkeypatch):
         assert app.settings.data["dark_mode"] is True
     finally:
         core.shutdown()
+
+
+def test_canonical_account_urls_tiktok():
+    assert main_click.canonical_account_urls(
+        "看看 https://www.tiktok.com/@Some.User?lang=zh 好看"
+    ) == ["https://www.tiktok.com/@Some.User"]
+    assert main_click.canonical_account_urls(
+        "https://vt.tiktok.com/iAbCdEf/"
+    ) == ["https://vt.tiktok.com/iAbCdEf/"]
+    assert main_click.canonical_account_urls("没有链接") == []
