@@ -1029,7 +1029,7 @@ def test_data_request_wait_moved_before_next_request(monkeypatch):
         assert sleeps == []  # 第一次请求不等
         API._mark_data_response()
         asyncio.run(API._pace_before_data_request())
-        assert len(sleeps) == 1 and 5.0 < sleeps[0] <= 6.0
+        assert len(sleeps) == 1 and 5.0 < sleeps[0] <= 6.0 + 1e-6  # 浮点误差容忍，避免误报重跑打包
     finally:
         API._last_data_response_at = 0.0
         API._next_data_delay = 0.0
